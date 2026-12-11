@@ -1,0 +1,113 @@
+From 8d05d7f2d7cfaaff81de3ade43b4f337a8aa5a62 Mon Sep 17 00:00:00 2001
+From: Madison <astromaddie@gmail.com>
+Date: Sat, 12 Dec 2026 00:43:57 +0900
+Subject: [PATCH] Keep HUD palette fades smooth at 2160 per eye
+
+---
+ docs/STEAM_FRAME.md        | 13 +++++++++----
+ scripts/build_frame_sdl.sh |  6 +++++-
+ src/hud.c                  | 21 +++++++++++++++------
+ 3 files changed, 29 insertions(+), 11 deletions(-)
+
+diff --git a/docs/STEAM_FRAME.md b/docs/STEAM_FRAME.md
+index 8466834..041dd22 100644
+--- a/docs/STEAM_FRAME.md
++++ b/docs/STEAM_FRAME.md
+@@ -4,10 +4,11 @@ The Frame build runs the DOS missions in a seated OpenXR cockpit. It draws the s
+ 
+ ## Build and install
+ 
+-Use a fresh checkout for the Linux ARM64 build. Build the SDL revision and patch pinned by `scripts/build_frame_sdl.sh`, then install an ARM64 OpenXR SDK with its headers and loader. Use the resulting SDL `pkgconfig` directory and the OpenXR installation prefix.
++Use a fresh checkout for the Linux ARM64 build. Build the SDL revision and patch pinned by `scripts/build_frame_sdl.sh`, then install an ARM64 OpenXR SDK with its headers and loader. Point `PKG_CONFIG_PATH` at an ARM64 PulseAudio development prefix when building SDL, and at the resulting SDL `pkgconfig` directory when building the game. The SDL library dynamically loads the Frame's PulseAudio client for effects, radio voices and CD audio.
+ 
+ ```sh
+-bash scripts/build_frame_sdl.sh /path/to/SDL /path/to/sdl-build /path/to/sdl-prefix
++PKG_CONFIG_PATH=/path/to/arm64-pulse/lib/pkgconfig \
++  bash scripts/build_frame_sdl.sh /path/to/SDL /path/to/sdl-build /path/to/sdl-prefix
+ make -j8 glview XR=1 CC=aarch64-linux-gnu-gcc \
+   PKG_CONFIG_PATH=/path/to/sdl-prefix/lib/pkgconfig OPENXR_DIR=/path/to/openxr-prefix
+ ```
+@@ -32,6 +33,10 @@ The Vulkan stereo shaders are checked in. After a shader change, regenerate them
+ 
+ ## Frame checks
+ 
+-The Steam shortcut defaults to 1824 × 1824 per eye at 120 Hz. I checked that the ordinary Steam shortcut opened the VR menu and that the list and briefing led into Defend on Mannedorf. I also checked distinct eye images, head-relative views and scripted drive and fire in the cockpit.
++The ordinary Steam shortcut defaults to 2160 × 2160 per eye at 120 Hz. I checked the mission list and briefing into Defend on Mannedorf, distinct eye images, head-relative views and scripted drive and fire in the cockpit.
+ 
+-I tested the opening trial and Underwater Strike at 2160 × 2160 per eye with an 8.33 ms display period. They recovered to 120 stereo fps once in flight. The first several seconds of each sortie missed frames at both 1824 and 2160, so I left the shortcut at 1824. For an unattended run, set `MW2_VR_SMOKE=1 MW2_VR_PERF_ONLY=1` and launch a DOS scene directly. Add `MW2_VR_MENU_SMOKE=1` and launch through Mission Select to exercise the briefing and the transition into a mission.
++The first several seconds of each sortie used to rebuild every HUD sprite touched by the palette fade. Each sprite now rebuilds when it is next drawn, using the current palette and the same scaling and filtering. At 2160, Underwater Strike went from 90.22 to 119.87 stereo fps in the steady window of the 12-second check. Submission work at p95 went from 19.50 ms to 1.75 ms. At the same setting, the opening trial and Defend on Mannedorf each delivered 119.75 fps.
++
++With PulseAudio enabled, Underwater Strike delivered 119.75 fps and 1.75 ms at p95. The Frame opened the stereo playback stream, played the mission's CD track and mixed effects during the drive and firing check.
++
++For an unattended run, set `MW2_VR_SMOKE=1 MW2_VR_PERF_ONLY=1` and launch a DOS scene directly. Add `MW2_VR_MENU_SMOKE=1` and launch through Mission Select to exercise the briefing and the transition into a mission.
+diff --git a/scripts/build_frame_sdl.sh b/scripts/build_frame_sdl.sh
+index 52c706f..6602979 100755
+--- a/scripts/build_frame_sdl.sh
++++ b/scripts/build_frame_sdl.sh
+@@ -24,7 +24,11 @@ cmake -S "$sdl" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+     -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF \
+     -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF \
+     -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF \
+-    -DSDL_ALSA=OFF -DSDL_PIPEWIRE=OFF -DSDL_PULSEAUDIO=OFF -DSDL_JACK=OFF -DSDL_SNDIO=OFF \
++    -DSDL_ALSA=OFF -DSDL_PIPEWIRE=OFF -DSDL_PULSEAUDIO=ON -DSDL_PULSEAUDIO_SHARED=ON -DSDL_JACK=OFF -DSDL_SNDIO=OFF \
+     -DSDL_LIBUDEV=OFF -DSDL_DBUS=OFF -DSDL_IBUS=OFF -DSDL_GPU_OPENXR=ON
++if ! grep -q '^#define SDL_AUDIO_DRIVER_PULSEAUDIO_DYNAMIC "libpulse.so.0"' "$build/include-config-release/build_config/SDL_build_config.h"; then
++    printf 'An ARM64 libpulse development prefix is required in PKG_CONFIG_PATH.\n' >&2
++    exit 1
++fi
+ cmake --build "$build" --parallel 8
+ cmake --install "$build" --prefix "$prefix"
+diff --git a/src/hud.c b/src/hud.c
+index 6277540..6862037 100644
+--- a/src/hud.c
++++ b/src/hud.c
+@@ -25,8 +25,8 @@ struct hud_s {
+     int    font_h, cell_w, glyph_w[128], font_sw, font_sh;   /* font_sw / sh: atlas cell strides (1 px gutter) */
+ };
+ 
+-/* every loaded sprite's indices, kept so a palette change (hud_repalette) can redraw its texture */
+-typedef struct { unsigned tex; int w, h, from, to; uint8_t *pix, *mask; uint32_t used[8]; } hud_src;
++/* Keep the original pixels so a palette change can recolour the sprite before it is next drawn. */
++typedef struct { unsigned tex; int w, h, from, to, dirty; uint8_t *pix, *mask; uint32_t used[8]; } hud_src;
+ static hud_src *g_src;
+ static int      g_src_n, g_src_cap;
+ static uint8_t  g_src_used[256];   /* the palette indices the loaded sprites use */
+@@ -176,6 +176,7 @@ int hud_sprite_load_remap(hud *h, prj_archive *a, const char *name, int frame, i
+     if (g_src_n < g_src_cap) {   /* keeps the frame's buffers */
+         hud_src *e = &g_src[g_src_n++];
+         e->tex = out->tex; e->w = f.w; e->h = f.h; e->from = from; e->to = to; e->pix = f.pix; e->mask = f.mask;
++        e->dirty = 0;
+         memset(e->used, 0, sizeof e->used);
+         for (i = 0; i < f.w * f.h; i++)
+             if (f.mask[i]) { int ci = (from >= 0 && f.pix[i] == from) ? to : f.pix[i]; g_src_used[ci] = 1; e->used[ci >> 5] |= 1u << (ci & 31); }
+@@ -209,11 +210,10 @@ int hud_repalette(hud *h, const uint8_t *p6)
+     if (!changed) return 0;
+     memcpy(h->pal, pal, sizeof pal);
+     h->have_pal = 1;
+-    if (redraw)   /* only the sprites holding a changed colour */
++    if (redraw)
+         for (k = 0; k < g_src_n; k++) {
+-            int q, hit = 0;
+-            for (q = 0; q < 8 && !hit; q++) hit = (g_src[k].used[q] & diff[q]) != 0;
+-            if (hit) upload_sprite(h, g_src[k].pix, g_src[k].mask, g_src[k].w, g_src[k].h, g_src[k].from, g_src[k].to, g_src[k].tex);
++            hud_src *src = &g_src[k];
++            for (int q = 0; q < 8 && !src->dirty; q++) src->dirty = (src->used[q] & diff[q]) != 0;
+         }
+     return 1;
+ }
+@@ -294,6 +294,15 @@ static void quad(hud *h, float x0, float y0, float x1, float y1, float u0, float
+ static void bind_sprite(const hud *h, const hud_sprite *s, float scale)
+ {
+     int f = s->smooth || scale * h->n > 1.01f ? RB_LINEAR : RB_NEAREST;
++    for (int i = 0; i < g_src_n; i++) {
++        hud_src *src = &g_src[i];
++        if (src->tex != s->tex) continue;
++        if (src->dirty) {
++            upload_sprite(h, src->pix, src->mask, src->w, src->h, src->from, src->to, src->tex);
++            src->dirty = 0;
++        }
++        break;
++    }
+     rb_texture(0, s->tex);
+     rb_tex_filter(s->tex, f, f);
+     /* clamped at its edges: the original blits a sprite's own rectangle (GBL 0x55ae4) - filtered linearly (drawn larger),
