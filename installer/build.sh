@@ -65,6 +65,8 @@ cp -r /usr/include/vulkan /usr/include/vk_video "$sdk/include/"
 export PKG_CONFIG_PATH="$sdk/lib/pkgconfig"
 export C_INCLUDE_PATH="$sdk/include"
 target=(glview XR=1)
+# The Frame installer puts SDL and OpenXR beside the executable.
+if [[ $game == GBL ]]; then target+=('RPATH=$$ORIGIN'); fi
 if [[ $game == MW2 ]]; then target+=(MW2_RELEASE=1); fi
 if [[ $game == Mercs ]]; then target=(mercs-vr); fi
 make -C src -j6 "${target[@]}" CC=aarch64-linux-gnu-gcc SDL3_DIR="$sdk" \
