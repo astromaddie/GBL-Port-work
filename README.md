@@ -78,7 +78,7 @@ git switch -c steam-frame-vr 6cb29249501a97ae8a9a42e10324b901bceb76b5
 git am ../gbl-patches/*.patch
 ```
 
-The result matches the source tree I exported from `b86be0901c8b6cf87fcef895aad33e54d93418e5`. Your local commit IDs will differ. You’ll find the full controls and build notes in `docs/STEAM_FRAME.md` after applying the patches.
+The result matches the source tree I exported from `44812f1a2a029b9398b7e52502126127a1dfe939`. Your local commit IDs will differ. You’ll find the full controls and build notes in `docs/STEAM_FRAME.md` after applying the patches.
 
 ### Build for Steam Frame
 
